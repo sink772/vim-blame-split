@@ -32,7 +32,7 @@ function! s:open() abort
   if !empty(&buftype) || empty(file)
     return s:error('not a file buffer')
   endif
-  let cmd = printf('git -C %s blame --line-porcelain --contents - -- %s',
+  let cmd = printf('git -C %s -c core.quotePath=false blame --line-porcelain --contents - -- %s',
         \ shellescape(fnamemodify(file, ':h')), shellescape(fnamemodify(file, ':t')))
   " Blame the buffer contents so unsaved edits stay line-aligned.
   " A List input gets no NL after its last item; add one as the file would have.
@@ -83,6 +83,7 @@ function! s:open() abort
   let b:blame_split_source = src_buf
   let b:blame_split_dir = fnamemodify(file, ':h')
   let b:blame_split_hashes = map(copy(entries), 'v:val.hash')
+  let b:blame_split_files = map(copy(entries), 'v:val.file')
   nnoremap <buffer> <silent> <CR> :<C-u>call <SID>show_commit()<CR>
   execute printf('autocmd BlameSplit BufWipeout <buffer> call s:restore(%d, %d, %s)', src_win, src_buf, string(saved))
   " Close blame before :q in the source, so quitting the last file window exits Vim.
@@ -105,7 +106,10 @@ function! s:show_commit() abort
     echo 'BlameSplit: not committed yet'
     return
   endif
-  let out = systemlist(printf('git -C %s show --stat --patch %s', shellescape(b:blame_split_dir), hash))
+  " Limit to the blamed file, by its repo-root-relative path as of that commit.
+  let path = ':(top,literal)' . b:blame_split_files[line('.') - 1]
+  let out = systemlist(printf('git -C %s -c core.quotePath=false show --stat --patch %s -- %s',
+        \ shellescape(b:blame_split_dir), hash, shellescape(path)))
   if v:shell_error
     return s:error(join(out, ' '))
   endif
@@ -176,6 +180,8 @@ function! s:parse(out) abort
       let cur.author = l[7:]
     elseif l =~# '^author-time '
       let cur.time = str2nr(l[12:])
+    elseif l =~# '^filename '
+      let cur.file = l[9:]
     endif
   endfor
   return entries
