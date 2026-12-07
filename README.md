@@ -25,7 +25,8 @@ ln -s ~/work/vim-blame-split ~/.vim/pack/plugins/start/vim-blame-split
 
 - `:BlameSplit` or `<leader>gb` toggles the blame window (works from either window).
 - `<CR>` on a blame line shows its commit (`git show`, limited to this file) in a bottom split; `q` closes it.
-- Re-toggle to refresh after edits that add or remove lines.
+- Lines added or changed in the source show as `Uncommitted` as you type, keeping both windows aligned;
+  re-toggle for exact blame again (e.g. after an undo). Reloading the file (`:e!`) re-blames it.
 - `:q` in the source window closes the blame window too.
 - While open, `wrap` and folds are disabled in the source window and restored on close.
 

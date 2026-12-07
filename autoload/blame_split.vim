@@ -85,10 +85,14 @@ function! s:open() abort
   let b:blame_split_hashes = map(copy(entries), 'v:val.hash')
   let b:blame_split_files = map(copy(entries), 'v:val.file')
   nnoremap <buffer> <silent> <CR> :<C-u>call <SID>show_commit()<CR>
-  execute printf('autocmd BlameSplit BufWipeout <buffer> call s:restore(%d, %d, %s)', src_win, src_buf, string(saved))
+  let listener = listener_add(function('s:on_change', [blame_buf, src_win]), src_buf)
+  execute printf('autocmd BlameSplit BufWipeout <buffer> call s:restore(%d, %d, %s, %d)',
+        \ src_win, src_buf, string(saved), listener)
   " Close blame before :q in the source, so quitting the last file window exits Vim.
   execute printf('autocmd BlameSplit QuitPre <buffer=%d> if win_getid() == %d | silent! bwipeout %d | endif',
         \ src_buf, src_win, blame_buf)
+  execute printf('autocmd BlameSplit BufReadPost <buffer=%d> call timer_start(0, {-> s:reload(%d, %d, %d)})',
+        \ src_buf, src_win, src_buf, blame_buf)
   " Wiping a buffer inside WinClosed aborts the close (E855), so defer it.
   execute printf('autocmd BlameSplit WinClosed %d ++once call timer_start(0, {-> execute("silent! bwipeout %d")})',
         \ src_win, blame_buf)
@@ -151,9 +155,81 @@ function! s:sync(blame_win, top) abort
   call win_gotoid(cur)
 endfunction
 
-function! s:restore(src_win, src_buf, saved) abort
+" Mirror source line changes in the blame window as Uncommitted lines, so they stay aligned.
+" Listener callbacks may not change text (E578), so apply them from a timer.
+function! s:on_change(blame_buf, src_win, bufnr, start, end, added, changes) abort
+  let pending = getbufvar(a:blame_buf, 'blame_split_pending', [])
+  if empty(pending)
+    call timer_start(0, {-> s:apply_changes(a:blame_buf, a:src_win)})
+  endif
+  call setbufvar(a:blame_buf, 'blame_split_pending', pending + a:changes)
+endfunction
+
+" Replace blame lines [lnum, end) of each change with end - lnum + added Uncommitted lines.
+function! s:apply_changes(blame_buf, src_win) abort
+  if !bufexists(a:blame_buf)
+    return
+  endif
+  let changes = getbufvar(a:blame_buf, 'blame_split_pending')
+  call setbufvar(a:blame_buf, 'blame_split_pending', [])
+  let hashes = getbufvar(a:blame_buf, 'blame_split_hashes')
+  let files = getbufvar(a:blame_buf, 'blame_split_files')
+  call setbufvar(a:blame_buf, '&modifiable', 1)
+  for c in changes
+    let i = c.lnum - 1
+    let old = c.end - c.lnum
+    let new = old + c.added
+    " Append before deleting, so the buffer never empties and keeps no stray empty line.
+    if new > 0
+      call s:add_uncommitted(a:blame_buf, i + old, new)
+      call extend(hashes, repeat([repeat('0', 40)], new), i + old)
+      call extend(files, repeat([''], new), i + old)
+    endif
+    if old > 0
+      call deletebufline(a:blame_buf, c.lnum, c.end - 1)
+      call remove(hashes, i, i + old - 1)
+      call remove(files, i, i + old - 1)
+    endif
+    " Deleting every line leaves one empty line, which blame shows as Uncommitted.
+    if empty(hashes)
+      call s:add_uncommitted(a:blame_buf, 0, 1)
+      call deletebufline(a:blame_buf, 2)
+      call add(hashes, repeat('0', 40))
+      call add(files, '')
+    endif
+  endfor
+  call setbufvar(a:blame_buf, '&modifiable', 0)
+  " cursorbind only syncs on the next cursor move, so the blame cursorline lags in insert mode.
+  let winid = bufwinid(a:blame_buf)
+  if winid != -1 && win_id2win(a:src_win)
+    call win_execute(winid, 'call cursor(' . line('.', a:src_win) . ', 1)')
+  endif
+endfunction
+
+function! s:add_uncommitted(blame_buf, after, count) abort
+  call appendbufline(a:blame_buf, a:after, repeat(['Uncommitted'], a:count))
+  for lnum in range(a:after + 1, a:after + a:count)
+    call prop_add(lnum, 1, {'type': 'BlameSplitUncommitted', 'length': 11, 'bufnr': a:blame_buf})
+  endfor
+endfunction
+
+" A reload is not reported to listeners: blame the reloaded text again.
+function! s:reload(src_win, src_buf, blame_buf) abort
+  if !bufexists(a:blame_buf) || winbufnr(a:src_win) != a:src_buf
+    return
+  endif
+  let cur = win_getid()
+  call win_gotoid(a:src_win)
+  execute 'bwipeout' a:blame_buf
+  call s:open()
+  call win_gotoid(cur)
+endfunction
+
+function! s:restore(src_win, src_buf, saved, listener) abort
+  call listener_remove(a:listener)
   execute 'autocmd! BlameSplit WinClosed' a:src_win
   execute printf('autocmd! BlameSplit QuitPre <buffer=%d>', a:src_buf)
+  execute printf('autocmd! BlameSplit BufReadPost <buffer=%d>', a:src_buf)
   let nr = win_id2win(a:src_win)
   if nr == 0
     return
